@@ -1,0 +1,127 @@
+#!/bin/sh
+set -e
+
+#RESOMATCHA_STUDIO_CONF_PARSER#
+
+check_no_pending_recovery() {
+	state_file=$(resolve_studio_state_file "resomatcha-pipedal") || exit 1
+	if [ -e "$state_file" ] || [ -L "$state_file" ]; then
+		echo "resomatcha-pipedal: unresolved audio recovery marker present at $state_file." >&2
+		echo "Finish recording and confirm PiPedal has resumed before upgrading or reinstalling." >&2
+		exit 1
+	fi
+}
+
+check_trusted_dir() {
+	dir="$1"
+	if [ -L "$dir" ] || [ ! -d "$dir" ]; then
+		echo "resomatcha-pipedal: expected non-symlink directory: $dir" >&2
+		exit 1
+	fi
+	if [ "$(readlink -f "$dir")" != "$dir" ]; then
+		echo "resomatcha-pipedal: directory path contains symlink component: $dir" >&2
+		exit 1
+	fi
+	owner=$(stat -c '%u' "$dir")
+	mode=$((0$(stat -c '%a' "$dir")))
+	if [ "$owner" -ne 0 ] || [ $((mode & 0022)) -ne 0 ]; then
+		echo "resomatcha-pipedal: directory must be root-owned and not group/world-writable: $dir" >&2
+		exit 1
+	fi
+}
+
+check_pipedal_prereqs() {
+	pipedal_gid=$(getent group pipedal_d 2>/dev/null | cut -d: -f3 || true)
+	if [ -z "$pipedal_gid" ]; then
+		echo "resomatcha-pipedal: PiPedal group 'pipedal_d' not found." >&2
+		echo "Install PiPedal first, or install resomatcha-studio without resomatcha-pipedal." >&2
+		exit 1
+	fi
+	if ! getent group audio >/dev/null 2>&1; then
+		echo "resomatcha-pipedal: required system group 'audio' not found." >&2
+		exit 1
+	fi
+	uploads="/var/pipedal/audio_uploads"
+	if [ -L "$uploads" ] || [ ! -d "$uploads" ] || [ "$(readlink -f "$uploads")" != "$uploads" ]; then
+		echo "resomatcha-pipedal: PiPedal upload directory '$uploads' not found or invalid." >&2
+		echo "Install PiPedal first, or install resomatcha-studio without resomatcha-pipedal." >&2
+		exit 1
+	fi
+	ugid=$(stat -c '%g' "$uploads")
+	umode=$((0$(stat -c '%a' "$uploads")))
+	if [ "$ugid" != "$pipedal_gid" ] || [ $((umode & 0010)) -eq 0 ] || [ $((umode & 0002)) -ne 0 ]; then
+		echo "resomatcha-pipedal: '$uploads' must belong to group 'pipedal_d', be group-searchable, and not world-writable." >&2
+		exit 1
+	fi
+}
+
+scan_sudoers_conflicts() {
+	file="$1"
+	[ -f "$file" ] || return 0
+	if awk '
+		/^[[:space:]]*($|#)/ { next }
+		/resomatcha-audio-ctl/ || /^[[:space:]]*(Defaults:resomatcha([[:space:]]|$)|resomatcha[[:space:]])/ { found = 1; exit }
+		END { exit !found }
+	' "$file"; then
+		echo "resomatcha-pipedal: conflicting or duplicate sudoers rule found in $file; remove duplicate permission first." >&2
+		exit 1
+	fi
+}
+
+check_no_conflicting_sudoers() {
+	action="$1"
+	old_ver="$2"
+	scan_sudoers_conflicts /etc/sudoers
+	if [ ! -e /etc/sudoers.d ] && [ ! -L /etc/sudoers.d ]; then
+		return 0
+	fi
+	check_trusted_dir /etc/sudoers.d
+	sf="/etc/sudoers.d/resomatcha-studio"
+	stamp="/var/lib/resomatcha-pipedal/sudoers.sha256"
+	if [ -e "$sf" ] || [ -L "$sf" ]; then
+		if [ -L "$sf" ] || [ ! -f "$sf" ]; then
+			echo "resomatcha-pipedal: unsafe sudoers path: $sf" >&2
+			exit 1
+		fi
+		owner=$(stat -c '%u' "$sf")
+		mode=$((0$(stat -c '%a' "$sf")))
+		if [ "$owner" -ne 0 ] || [ $((mode & 0022)) -ne 0 ]; then
+			echo "resomatcha-pipedal: unsafe ownership/mode on $sf" >&2
+			exit 1
+		fi
+		if [ "$action" = "install" ] && [ -z "$old_ver" ] && [ ! -f "$stamp" ]; then
+			echo "resomatcha-pipedal: pre-existing unmanaged sudoers policy at $sf; review or remove it first." >&2
+			exit 1
+		fi
+		if [ ! -f "$stamp" ] && ! grep -Fq "# Managed by resomatcha-pipedal" "$sf" 2>/dev/null; then
+			echo "resomatcha-pipedal: unrecognized sudoers policy at $sf; review or remove it first." >&2
+			exit 1
+		fi
+	fi
+	for entry in /etc/sudoers.d/*; do
+		[ -e "$entry" ] || continue
+		base=$(basename "$entry")
+		case "$base" in
+			resomatcha-studio|*.*|*~) continue ;;
+		esac
+		[ ! -L "$entry" ] && [ -f "$entry" ] || continue
+		scan_sudoers_conflicts "$entry"
+	done
+}
+
+case "$1" in
+	install|upgrade)
+		check_no_pending_recovery
+		check_pipedal_prereqs
+		check_no_conflicting_sudoers "$1" "${2:-}"
+		;;
+	abort-upgrade)
+		;;
+	*)
+		echo "preinst called with unknown argument '$1'" >&2
+		exit 1
+		;;
+esac
+
+#DEBHELPER#
+exit 0

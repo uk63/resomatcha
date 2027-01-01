@@ -1,0 +1,38 @@
+# CMake build and test outputs
+/build/
+/cmake-build-*/
+/qualification/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+
+# Compiled artifacts
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.profraw
+*.gcda
+*.gcno
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# macOS and editor temporary files
+.DS_Store
+._*
+*.swp
+*.swo
+*~
+/performance-results-*
+/live-results-*
+
+/dist/
+/.ip-private/

@@ -1,0 +1,91 @@
+.TH RESOMATCHA 1 "2026-12-31" "ResoMatcha 1.0.0" "User Commands"
+.SH NAME
+resomatcha \- tone-matching IR, WAV capture, quality diagnostics, profile library, and shell completion CLI
+.SH SYNOPSIS
+.B resomatcha
+.RI [ --help | --version ]
+.br
+.B resomatcha ir
+.I source
+.I target
+.B \-o
+.I output.wav
+.RI [ options ]
+.br
+.B resomatcha capture
+.IR classic | guided | check-note
+.RI [ options ]
+.I wav...
+.br
+.B resomatcha quality
+.I positional.gtprofile
+.br
+.B resomatcha library
+.I subcommand
+.RI [ args... ]
+.br
+.B resomatcha completion
+.IR bash | zsh | fish
+.SH DESCRIPTION
+.B resomatcha
+is the unified command-line interface for ResoMatcha.
+Profile library operations run directly in-process, while DSP tasks
+(\fBir\fR, \fBcapture\fR, \fBquality\fR) dispatch to the internal
+\fI/usr/libexec/resomatcha/resomatcha-dsp\fR executable.
+.SH COMMANDS
+.TP
+.B ir
+Generate a mono 32-bit floating-point impulse response WAV from two profiles
+without overwriting an existing destination.
+Key options:
+.BR \-o / \-\-output ,
+.BR \-\-algorithm " (\fBenhanced\fR|\fBreference\fR|\fBregularized\fR),"
+.BR \-\-rate " (\fB48000\fR|\fB44100\fR),"
+.BR \-\-weight " (\fB0..100\fR, Spectral Morph percent; not linear Blend),"
+.BR \-\-profile-gain ,
+.BR \-\-confidence ,
+.BR \-\-equal-positions ,
+.BR \-\-regularization-floor " (\fB-60..-20\fR dB),"
+.BR \-\-gain-safety " (\fBreject\fR|\fBtrim\fR|\fBraw\fR),"
+.BR \-\-max-correction " (\fB3..24\fR dB)."
+.TP
+.B capture
+Capture instrument profiles from dry WAV files
+(\fBclassic\fR, \fBguided\fR) or validate a single guided take
+(\fBcheck-note\fR).
+Instruments and pickups accept human-readable preset names (such as
+\fBguitar-6\fR, \fBguitar-6-drop-c-sharp\fR, \fBbass-4-drop-c-sharp\fR,
+\fBneck\fR, \fBbridge\fR, \fBneck-middle\fR) or numeric IDs (0\(en11 and 0\(en5).
+.TP
+.B quality
+Compute per-position quality diagnostics CSV for a guided (GTP3/GTP4) profile.
+.TP
+.B library
+Manage profiles and ZIP backups with 12 subcommands:
+\fBinspect\fR, \fBconvert\fR, \fBexport-xt\fR, \fBexport-gtp1\fR,
+\fBexport-gtp2\fR, \fBstrip-metadata\fR, \fBmerge\fR, \fBmerge-positions\fR,
+\fBannotate\fR, \fBadd\fR, \fBpack\fR, and \fBunpack\fR.
+.TP
+.B completion
+Print a static, side-effect-free tab-completion script for
+\fBbash\fR, \fBzsh\fR, or \fBfish\fR to stdout.
+.SH ENVIRONMENT
+.TP
+.B RESOMATCHA_SHARED_LIBRARY_DIR
+Optional absolute path to an existing setgid shared directory for group-writable
+0660 library output. Private outputs outside shared directories default to mode 0600.
+.SH FILES
+.TP
+.I /usr/libexec/resomatcha/resomatcha-dsp
+Internal C++ DSP executable.
+.TP
+.I /usr/share/bash-completion/completions/resomatcha
+Installed Bash completion script.
+.TP
+.I /usr/share/zsh/vendor-completions/_resomatcha
+Installed Zsh completion script.
+.TP
+.I /usr/share/fish/vendor_completions.d/resomatcha.fish
+Installed Fish completion script.
+.SH SEE ALSO
+.BR resomatcha-studio (1)

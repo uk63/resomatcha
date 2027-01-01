@@ -1,0 +1,5 @@
+usr/bin/resomatcha
+usr/libexec/resomatcha/resomatcha-dsp
+usr/share/bash-completion/completions/resomatcha
+usr/share/zsh/vendor-completions/_resomatcha
+usr/share/fish/vendor_completions.d/resomatcha.fish

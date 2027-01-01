@@ -1,0 +1,61 @@
+@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
+@prefix doap: <http://usefulinc.com/ns/doap#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix atom: <http://lv2plug.in/ns/ext/atom#> .
+@prefix patch: <http://lv2plug.in/ns/ext/patch#> .
+@prefix worker: <http://lv2plug.in/ns/ext/worker#> .
+@prefix state: <http://lv2plug.in/ns/ext/state#> .
+@prefix urid: <http://lv2plug.in/ns/ext/urid#> .
+@prefix units: <http://lv2plug.in/ns/extensions/units#> .
+@prefix rs: <http://lv2plug.in/ns/ext/resize-port#> .
+@prefix pprops: <http://lv2plug.in/ns/ext/port-props#> .
+@prefix pg: <http://lv2plug.in/ns/ext/port-groups#> .
+<urn:resomatcha:pgMain> a pg:InputGroup, pg:Group ; lv2:symbol "main" ; lv2:name "" .
+<urn:resomatcha:sourceProfile> a lv2:Parameter ; rdfs:label "Source Guitar" ; rdfs:range atom:Path .
+<urn:resomatcha:targetProfile> a lv2:Parameter ; rdfs:label "Target Guitar" ; rdfs:range atom:Path .
+<urn:resomatcha:frequencyResponse> a lv2:Parameter ; rdfs:label "Applied Frequency Response" ; rdfs:range atom:Vector .
+<urn:resomatcha:lv2> a lv2:Plugin, lv2:FilterPlugin ; doap:name "ResoMatcha" ; lv2:minorVersion 26 ; lv2:microVersion 0 ;
+ doap:license <https://opensource.org/licenses/MIT> ;
+ lv2:requiredFeature urid:map, worker:schedule, state:mapPath ; lv2:optionalFeature state:freePath ; lv2:extensionData worker:interface, state:interface ;
+ patch:writable <urn:resomatcha:sourceProfile>, <urn:resomatcha:targetProfile> ; patch:readable <urn:resomatcha:sourceProfile>, <urn:resomatcha:targetProfile>, <urn:resomatcha:frequencyResponse> ;
+ lv2:port
+ [ a lv2:InputPort, lv2:AudioPort ; lv2:index 0 ; lv2:symbol "input" ; lv2:name "Input" ],
+ [ a lv2:OutputPort, lv2:AudioPort ; lv2:index 1 ; lv2:symbol "output" ; lv2:name "Output" ],
+ [ a lv2:InputPort, atom:AtomPort ; lv2:index 2 ; lv2:symbol "control" ; lv2:name "Control" ; atom:bufferType atom:Sequence ; atom:supports patch:Message ; lv2:designation lv2:control ; rs:minimumSize 4096 ],
+ [ a lv2:OutputPort, atom:AtomPort ; lv2:index 3 ; lv2:symbol "notify" ; lv2:name "Notify" ; atom:bufferType atom:Sequence ; atom:supports patch:Message, state:StateChanged ; lv2:designation lv2:control ; rs:minimumSize 4096 ],
+ [ a lv2:InputPort, lv2:ControlPort ; lv2:index 4 ; lv2:symbol "enabled" ; lv2:name "Enabled" ; lv2:default 1 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:toggled ; lv2:designation lv2:enabled ],
+ [ a lv2:InputPort, lv2:ControlPort ; lv2:index 5 ; lv2:symbol "weight" ; lv2:name "Weight" ; lv2:default 100 ; lv2:minimum 0 ; lv2:maximum 100 ; units:unit units:pc ; pg:group <urn:resomatcha:pgMain> ],
+ [ a lv2:InputPort, lv2:ControlPort ; lv2:index 6 ; lv2:symbol "gain" ; lv2:name "Output Gain" ; lv2:default 0 ; lv2:minimum -24 ; lv2:maximum 24 ; units:unit units:db ],
+ [ a lv2:InputPort, lv2:ControlPort ; lv2:index 7 ; lv2:symbol "mix_mode" ; lv2:name "Mix Mode" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:integer, lv2:enumeration ; lv2:scalePoint [rdfs:label "Blend"; <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> 0], [rdfs:label "Spectral Morph"; <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> 1] ],
+ [ a lv2:InputPort, lv2:ControlPort ; lv2:index 8 ; lv2:symbol "algorithm" ; lv2:name "Algorithm" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:integer, lv2:enumeration ; lv2:scalePoint [rdfs:label "Enhanced"; <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> 0], [rdfs:label "Reference (48k)"; <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> 1] ],
+ [ a lv2:InputPort, lv2:ControlPort ; lv2:index 9 ; lv2:symbol "gain_mode" ; lv2:name "Prof Gain" ; rdfs:comment "Profile Gain (matched capture methods)" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:toggled ],
+ [ a lv2:InputPort, lv2:ControlPort ; lv2:index 10 ; lv2:symbol "max_correction" ; lv2:name "Max Corr" ; rdfs:comment "Maximum Spectral Correction" ; lv2:default 12 ; lv2:minimum 3 ; lv2:maximum 24 ; units:unit units:db ],
+ [ a lv2:InputPort, lv2:ControlPort ; lv2:index 11 ; lv2:symbol "gain_safety" ; lv2:name "IR Safety" ; rdfs:comment "Excessive IR Gain handling" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:integer, lv2:enumeration ; lv2:scalePoint [rdfs:label "Reject"; <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> 0], [rdfs:label "Auto Trim"; <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> 1] ],
+ [ a lv2:InputPort, lv2:ControlPort ; lv2:index 12 ; lv2:symbol "regularized_matching" ; lv2:name "Regularize" ; rdfs:comment "Regularized Matching (Enhanced)" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:toggled ],
+ [ a lv2:InputPort, lv2:ControlPort ; lv2:index 13 ; lv2:symbol "regularization_floor" ; lv2:name "Reg Floor" ; rdfs:comment "Regularization Floor (relative)" ; lv2:default -40 ; lv2:minimum -60 ; lv2:maximum -20 ; units:unit units:db ],
+ [ a lv2:InputPort, lv2:ControlPort ; lv2:index 14 ; lv2:symbol "confidence_matching" ; lv2:name "Confidence" ; rdfs:comment "Confidence Matching (Enhanced)" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:toggled ],
+ [ a lv2:InputPort, lv2:ControlPort ; lv2:index 15 ; lv2:symbol "equal_positions" ; lv2:name "Equal Pos" ; rdfs:comment "Equal Position Weight (Enhanced)" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:toggled ],
+ [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 16 ; lv2:symbol "latency" ; lv2:name "Latency" ; lv2:designation lv2:latency ; lv2:portProperty lv2:reportsLatency, lv2:integer, pprops:notOnGUI ; lv2:minimum 0 ; lv2:maximum 0 ],
+ [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 17 ; lv2:symbol "status" ; lv2:name "Status" ; rdfs:comment "Engine status (Idle / Loading / Ready / Error)" ; lv2:minimum 0 ; lv2:maximum 3 ; lv2:portProperty lv2:integer, lv2:enumeration ; lv2:scalePoint [rdfs:label "Idle"; rdf:value 0], [rdfs:label "Loading"; rdf:value 1], [rdfs:label "Ready"; rdf:value 2], [rdfs:label "Error"; rdf:value 3] ],
+ [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 18 ; lv2:symbol "ir_length" ; lv2:name "IR Len" ; rdfs:comment "Active IR length (samples)" ; lv2:minimum 1 ; lv2:maximum 8192 ; lv2:portProperty lv2:integer, lv2:enumeration, pprops:notOnGUI ],
+ [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 19 ; lv2:symbol "safety_trim" ; lv2:name "IR Trim" ; rdfs:comment "Applied IR gain trim (dB)" ; lv2:minimum -180 ; lv2:maximum 0 ; lv2:portProperty lv2:enumeration, pprops:notOnGUI ],
+ [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 20 ; lv2:symbol "morph_applied" ; lv2:name "Morph" ; rdfs:comment "Applied Spectral Morph weight (Blend when linear)" ; lv2:minimum -1 ; lv2:maximum 100 ; lv2:portProperty lv2:integer, lv2:enumeration, pprops:notOnGUI ; lv2:scalePoint [rdfs:label "Blend"; rdf:value -1] ] .
+
+@prefix pipedal_ui: <http://github.com/rerdavies/pipedal/ui#> .
+<urn:resomatcha:lv2> pipedal_ui:ui <urn:resomatcha:pipedalUI> .
+<urn:resomatcha:uiFile0Source> a pipedal_ui:fileProperty ;
+ rdfs:label "Source Guitar" ; lv2:index 0 ; pg:group <urn:resomatcha:pgMain> ;
+ pipedal_ui:directory "ResoMatcha" ; pipedal_ui:patchProperty <urn:resomatcha:sourceProfile> ;
+ pipedal_ui:fileTypes [ a pipedal_ui:fileType ; rdfs:label "Guitar Profile" ; pipedal_ui:fileExtension ".gtprofile" ], [ a pipedal_ui:fileType ; rdfs:label "XT Plain Profile" ; pipedal_ui:fileExtension ".txt" ] .
+<urn:resomatcha:uiFile1Target> a pipedal_ui:fileProperty ;
+ rdfs:label "Target Guitar" ; lv2:index 1 ; pg:group <urn:resomatcha:pgMain> ;
+ pipedal_ui:directory "ResoMatcha" ; pipedal_ui:patchProperty <urn:resomatcha:targetProfile> ;
+ pipedal_ui:fileTypes [ a pipedal_ui:fileType ; rdfs:label "Guitar Profile" ; pipedal_ui:fileExtension ".gtprofile" ], [ a pipedal_ui:fileType ; rdfs:label "XT Plain Profile" ; pipedal_ui:fileExtension ".txt" ] .
+<urn:resomatcha:pipedalUI> a pipedal_ui:ui ;
+ pipedal_ui:fileProperties <urn:resomatcha:uiFile0Source>, <urn:resomatcha:uiFile1Target> ;
+ pipedal_ui:frequencyPlot [ lv2:index 6 ; pg:group <urn:resomatcha:pgMain> ;
+  pipedal_ui:patchProperty <urn:resomatcha:frequencyResponse> ;
+  pipedal_ui:xLeft 20 ; pipedal_ui:xRight 20000 ;
+  pipedal_ui:yTop 36 ; pipedal_ui:yBottom -48 ;
+  pipedal_ui:xLog 1 ; pipedal_ui:yDb 1 ; pipedal_ui:width 160 ] .

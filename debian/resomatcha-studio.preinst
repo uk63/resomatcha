@@ -1,0 +1,106 @@
+#!/bin/sh
+set -e
+
+#RESOMATCHA_STUDIO_CONF_PARSER#
+
+check_no_pending_recovery() {
+	state_file=$(resolve_studio_state_file "resomatcha-studio") || exit 1
+	if [ -e "$state_file" ] || [ -L "$state_file" ]; then
+		echo "resomatcha-studio: unresolved audio recovery marker present at $state_file." >&2
+		echo "Finish recording and confirm PiPedal has resumed before upgrading or reinstalling." >&2
+		exit 1
+	fi
+}
+
+sys_id_max() {
+	max_key="$1"
+	min_key="$2"
+	if [ -r /etc/login.defs ]; then
+		val=$(awk -v mk="$max_key" -v nk="$min_key" '
+			$1 == mk && $2 ~ /^[0-9]+$/ { sm = $2; has_sm = 1 }
+			$1 == nk && $2 ~ /^[0-9]+$/ { mn = $2; has_mn = 1 }
+			END {
+				if (has_sm) print sm;
+				else if (has_mn && mn > 0) print mn - 1;
+				else print 999;
+			}
+		' /etc/login.defs)
+		printf '%s\n' "${val:-999}"
+	else
+		printf '999\n'
+	fi
+}
+
+check_account_compatibility() {
+	pw_line=$(getent passwd resomatcha 2>/dev/null || true)
+	grp_line=$(getent group resomatcha 2>/dev/null || true)
+	max_uid=$(sys_id_max SYS_UID_MAX UID_MIN)
+	max_gid=$(sys_id_max SYS_GID_MAX GID_MIN)
+
+	if [ -n "$pw_line" ]; then
+		IFS=: read -r _name _pw uid gid gecos home shell <<EOF
+$pw_line
+EOF
+		grp_gid=""
+		if [ -n "$grp_line" ]; then
+			grp_gid=$(printf '%s\n' "$grp_line" | cut -d: -f3)
+		fi
+		rev_name=$(getent passwd "$uid" 2>/dev/null | cut -d: -f1 || true)
+		local_dup=0
+		if [ -r /etc/passwd ]; then
+			local_dup=$(awk -F: -v u="$uid" '$3 == u { c++ } END { print c+0 }' /etc/passwd)
+		fi
+		gecos_main=${gecos%%,*}
+		shell_ok=0
+		case "$shell" in
+			/usr/sbin/nologin|/sbin/nologin|/bin/false) shell_ok=1 ;;
+		esac
+		pw_status=$(passwd -S resomatcha 2>/dev/null | awk '{print $2}' || true)
+		groups_ok=1
+		gids=$(id -G resomatcha 2>/dev/null || true)
+		if [ -z "$gids" ] || [ -z "$grp_gid" ]; then
+			groups_ok=0
+		else
+			for g in $gids; do
+				if [ "$g" != "$grp_gid" ]; then
+					groups_ok=0
+				fi
+			done
+		fi
+		if [ -z "$uid" ] || [ "$uid" -eq 0 ] || [ "$uid" -gt "$max_uid" ] \
+			|| [ "$rev_name" != "resomatcha" ] || [ "$local_dup" -gt 1 ] \
+			|| [ "$shell_ok" -ne 1 ] || [ "$home" != "/nonexistent" ] \
+			|| [ "$gecos_main" != "ResoMatcha Studio" ] \
+			|| [ "$gid" != "$grp_gid" ] || [ "$groups_ok" -ne 1 ] \
+			|| [ "$pw_status" != "L" ]; then
+			echo "resomatcha-studio: incompatible existing 'resomatcha' account detected; refusing to modify unrelated account." >&2
+			exit 1
+		fi
+	elif [ -n "$grp_line" ]; then
+		gid=$(printf '%s\n' "$grp_line" | cut -d: -f3)
+		local_gdup=0
+		if [ -r /etc/group ]; then
+			local_gdup=$(awk -F: -v g="$gid" '$3 == g { c++ } END { print c+0 }' /etc/group)
+		fi
+		if [ -z "$gid" ] || [ "$gid" -eq 0 ] || [ "$gid" -gt "$max_gid" ] || [ "$local_gdup" -gt 1 ]; then
+			echo "resomatcha-studio: incompatible existing 'resomatcha' group detected; refusing to modify unrelated group." >&2
+			exit 1
+		fi
+	fi
+}
+
+case "$1" in
+	install|upgrade)
+		check_no_pending_recovery
+		check_account_compatibility
+		;;
+	abort-upgrade)
+		;;
+	*)
+		echo "preinst called with unknown argument '$1'" >&2
+		exit 1
+		;;
+esac
+
+#DEBHELPER#
+exit 0

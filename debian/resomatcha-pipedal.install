@@ -1,0 +1,3 @@
+usr/lib/systemd/system/resomatcha-studio.service.d/10-pipedal.conf
+usr/libexec/resomatcha/resomatcha-audio-ctl
+usr/share/resomatcha/pipedal.sudoers

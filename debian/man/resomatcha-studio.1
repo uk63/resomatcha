@@ -1,0 +1,72 @@
+.TH RESOMATCHA-STUDIO 1 "2026-12-30" "ResoMatcha 1.0.0" "User Commands"
+.SH NAME
+resomatcha-studio \- browser-based UI for ResoMatcha profile capture and management
+.SH SYNOPSIS
+.B resomatcha-studio
+.RI [ --host
+.IR addr ]
+.RI [ --port
+.IR port ]
+.RI [ --library-dir
+.IR dir ]
+.RI [ --build-dir
+.IR dir ]
+.RI [ --repo-dir
+.IR dir ]
+.SH DESCRIPTION
+.B resomatcha-studio
+serves the ResoMatcha Studio Web UI for capturing, importing, inspecting,
+and managing instrument profiles and exporting impulse responses.
+.PP
+Studio has no built-in authentication. Use it only on a trusted LAN and do
+not expose it directly to the internet.
+.PP
+Manage the packaged service with
+.BR systemctl (1)
+and inspect logs with
+.BR journalctl (1).
+Install the optional
+.B resomatcha-pipedal
+package for PiPedal shared-library and direct ALSA recording integration.
+Standalone installations run with
+.B RESOMATCHA_PIPEDAL_INTEGRATION=0
+and hide PiPedal status controls.
+When PiPedal integration is enabled and
+.B pipedald.service
+is in a failed or indeterminate state, Studio reports
+.B PiPedal: Unknown
+and refuses direct ALSA capture until an administrator diagnoses the service with
+.B systemctl status pipedald
+and
+.BR "journalctl -u pipedald" .
+.SH OPTIONS
+.TP
+.BI --build-dir " dir"
+Directory containing
+.BR resomatcha-dsp .
+.TP
+.BI --repo-dir " dir"
+Repository root directory (used to locate
+.I build/resomatcha-dsp
+when
+.B --build-dir
+is unset, and
+.I tools/resomatcha-audio-ctl
+when
+.B RESOMATCHA_PIPEDAL_INTEGRATION=1
+is set).
+.SH FILES
+.TP
+.I /etc/resomatcha/studio.conf
+EnvironmentFile configuration loaded by
+.BR resomatcha-studio.service .
+.TP
+.I /var/lib/resomatcha-studio/profiles
+Default standalone profile library directory.
+.TP
+.I /var/lib/resomatcha-studio/paused.json
+Audio host recovery marker used during direct ALSA recording.
+.SH SEE ALSO
+.BR resomatcha (1),
+.BR systemctl (1),
+.BR journalctl (1)

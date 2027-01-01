@@ -1,0 +1,32 @@
+#!/bin/sh
+set -e
+
+#RESOMATCHA_STUDIO_CONF_PARSER#
+
+check_no_pending_recovery() {
+	state_file=$(resolve_studio_state_file "resomatcha-studio") || exit 1
+	if [ -e "$state_file" ] || [ -L "$state_file" ]; then
+		echo "resomatcha-studio: unresolved audio recovery marker present at $state_file." >&2
+		echo "Finish recording and confirm PiPedal has resumed before removing or upgrading." >&2
+		exit 1
+	fi
+}
+
+case "$1" in
+	remove)
+		check_no_pending_recovery
+		if [ -d /run/systemd/system ]; then
+			deb-systemd-invoke stop resomatcha-studio.service >/dev/null || true
+		fi
+		;;
+	upgrade|deconfigure|failed-upgrade)
+		check_no_pending_recovery
+		;;
+	*)
+		echo "prerm called with unknown argument '$1'" >&2
+		exit 1
+		;;
+esac
+
+#DEBHELPER#
+exit 0

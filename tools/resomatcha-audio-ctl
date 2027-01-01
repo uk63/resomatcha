@@ -1,0 +1,72 @@
+#!/bin/bash -p
+# The privileged entry point accepts two literal actions and no environment.
+set -euo pipefail
+[[ $# == 1 ]] || exit 2
+systemctl_clean() {
+  /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/systemctl "$@"
+}
+case "$1" in
+  status)
+    if ! out=$(systemctl_clean show -p LoadState -p ActiveState -- pipedald.service); then
+      exit 1
+    fi
+    load_state=""
+    active_state=""
+    while IFS= read -r line; do
+      case "$line" in
+        LoadState=*)
+          if [[ -n "$load_state" ]]; then
+            echo "duplicate LoadState in systemctl output" >&2
+            exit 1
+          fi
+          load_state="${line#LoadState=}"
+          ;;
+        ActiveState=*)
+          if [[ -n "$active_state" ]]; then
+            echo "duplicate ActiveState in systemctl output" >&2
+            exit 1
+          fi
+          active_state="${line#ActiveState=}"
+          ;;
+        "") ;;
+        *)
+          echo "unexpected systemctl output: $line" >&2
+          exit 1
+          ;;
+      esac
+    done <<< "$out"
+    if [[ "$load_state" != "loaded" ]]; then
+      echo "pipedald.service load state is ${load_state:-unknown}" >&2
+      exit 1
+    fi
+    case "$active_state" in
+      active)
+        echo active
+        exit 0
+        ;;
+      inactive)
+        echo inactive
+        exit 0
+        ;;
+      *)
+        echo "pipedald.service active state is ${active_state:-unknown}" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  start|stop)
+    if (( EUID == 0 )); then
+      # After=pipedald prevents a start job from finishing until Studio exits.
+      # Retain paused.json until the next launch confirms recovery.
+      if [[ $1 == start && $(systemctl_clean show -p ActiveState --value resomatcha-studio.service) == deactivating ]]; then
+        systemctl_clean --no-block start pipedald
+        echo "PiPedal restart queued during Studio shutdown" >&2
+        exit 1
+      fi
+      systemctl_clean "$1" pipedald
+      exit 0
+    fi
+    exec /usr/bin/sudo -n -- /usr/libexec/resomatcha/resomatcha-audio-ctl "$1"
+    ;;
+  *) exit 2 ;;
+esac

@@ -1,0 +1,109 @@
+#!/bin/sh
+set -e
+
+sys_id_max() {
+	max_key="$1"
+	min_key="$2"
+	if [ -r /etc/login.defs ]; then
+		val=$(awk -v mk="$max_key" -v nk="$min_key" '
+			$1 == mk && $2 ~ /^[0-9]+$/ { sm = $2; has_sm = 1 }
+			$1 == nk && $2 ~ /^[0-9]+$/ { mn = $2; has_mn = 1 }
+			END {
+				if (has_sm) print sm;
+				else if (has_mn && mn > 0) print mn - 1;
+				else print 999;
+			}
+		' /etc/login.defs)
+		printf '%s\n' "${val:-999}"
+	else
+		printf '999\n'
+	fi
+}
+
+verify_account() {
+	pw_line=$(getent passwd resomatcha 2>/dev/null || true)
+	grp_line=$(getent group resomatcha 2>/dev/null || true)
+	if [ -z "$pw_line" ] || [ -z "$grp_line" ]; then
+		echo "resomatcha-studio: failed to verify resomatcha system account." >&2
+		exit 1
+	fi
+	max_uid=$(sys_id_max SYS_UID_MAX UID_MIN)
+	IFS=: read -r _name _pw uid gid gecos home shell <<EOF
+$pw_line
+EOF
+	grp_gid=$(printf '%s\n' "$grp_line" | cut -d: -f3)
+	rev_name=$(getent passwd "$uid" 2>/dev/null | cut -d: -f1 || true)
+	local_dup=0
+	if [ -r /etc/passwd ]; then
+		local_dup=$(awk -F: -v u="$uid" '$3 == u { c++ } END { print c+0 }' /etc/passwd)
+	fi
+	gecos_main=${gecos%%,*}
+	shell_ok=0
+	case "$shell" in
+		/usr/sbin/nologin|/sbin/nologin|/bin/false) shell_ok=1 ;;
+	esac
+	pw_status=$(passwd -S resomatcha 2>/dev/null | awk '{print $2}' || true)
+	groups_ok=1
+	for g in $(id -G resomatcha 2>/dev/null || true); do
+		if [ "$g" != "$grp_gid" ]; then
+			groups_ok=0
+		fi
+	done
+	if [ -z "$uid" ] || [ "$uid" -eq 0 ] || [ "$uid" -gt "$max_uid" ] \
+		|| [ "$rev_name" != "resomatcha" ] || [ "$local_dup" -gt 1 ] \
+		|| [ "$shell_ok" -ne 1 ] || [ "$home" != "/nonexistent" ] \
+		|| [ "$gecos_main" != "ResoMatcha Studio" ] \
+		|| [ "$gid" != "$grp_gid" ] || [ "$groups_ok" -ne 1 ] \
+		|| [ "$pw_status" != "L" ]; then
+		echo "resomatcha-studio: incompatible existing 'resomatcha' account detected; refusing to modify unrelated account." >&2
+		exit 1
+	fi
+}
+
+ensure_account() {
+	if ! getent passwd resomatcha >/dev/null 2>&1; then
+		if getent group resomatcha >/dev/null 2>&1; then
+			adduser --system --no-create-home \
+				--home /nonexistent --shell /usr/sbin/nologin \
+				--ingroup resomatcha --comment "ResoMatcha Studio" \
+				--disabled-login resomatcha >/dev/null
+		else
+			adduser --system --group --no-create-home \
+				--home /nonexistent --shell /usr/sbin/nologin \
+				--comment "ResoMatcha Studio" \
+				--disabled-login resomatcha >/dev/null
+		fi
+	fi
+	verify_account
+}
+
+case "$1" in
+	configure)
+		ensure_account
+		if ! command -v systemd-tmpfiles >/dev/null 2>&1; then
+			install -d -m 0700 -o resomatcha -g resomatcha /var/lib/resomatcha-studio
+			install -d -m 0750 -o resomatcha -g resomatcha /var/lib/resomatcha-studio/profiles
+		fi
+		;;
+	abort-upgrade|abort-remove|abort-deconfigure)
+		;;
+	*)
+		echo "postinst called with unknown argument '$1'" >&2
+		exit 1
+		;;
+esac
+
+#DEBHELPER#
+
+case "$1" in
+	configure)
+		if [ -d /run/systemd/system ]; then
+			systemctl daemon-reload >/dev/null 2>&1 || true
+			if [ -n "$2" ] && systemctl is-active --quiet resomatcha-studio.service 2>/dev/null; then
+				deb-systemd-invoke try-restart resomatcha-studio.service >/dev/null || true
+			fi
+		fi
+		;;
+esac
+
+exit 0

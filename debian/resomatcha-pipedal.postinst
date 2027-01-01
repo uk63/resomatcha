@@ -1,0 +1,405 @@
+#!/bin/sh
+set -e
+
+TMP_SUDOERS=""
+PREV_SUDOERS=""
+TMP_STAMP=""
+PREV_STAMP=""
+SUDOERS_PENDING=0
+SUDOERS_DEST=""
+SUDOERS_STAMP=""
+SUDOERS_HAD_PREV=0
+
+cleanup_tmp() {
+	if [ "$SUDOERS_PENDING" -eq 1 ]; then
+		SUDOERS_PENDING=0
+		rollback_sudoers "$SUDOERS_DEST" "$SUDOERS_STAMP" "$SUDOERS_HAD_PREV"
+	fi
+	if [ -n "$TMP_SUDOERS" ]; then rm -f "$TMP_SUDOERS"; fi
+	if [ -n "$PREV_SUDOERS" ]; then rm -f "$PREV_SUDOERS"; fi
+	if [ -n "$TMP_STAMP" ]; then rm -f "$TMP_STAMP"; fi
+	if [ -n "$PREV_STAMP" ]; then rm -f "$PREV_STAMP"; fi
+}
+
+on_signal() {
+	sig="$1"
+	cleanup_tmp
+	trap - EXIT "$sig"
+	kill -s "$sig" "$$" 2>/dev/null || exit 130
+}
+
+trap cleanup_tmp EXIT
+trap 'on_signal HUP' HUP
+trap 'on_signal INT' INT
+trap 'on_signal TERM' TERM
+
+check_trusted_path() {
+	p="$1"
+	kind="$2"
+	if [ -L "$p" ]; then
+		echo "resomatcha-pipedal: refusing symlink: $p" >&2
+		exit 1
+	fi
+	if [ "$kind" = "d" ] && [ ! -d "$p" ]; then
+		echo "resomatcha-pipedal: expected directory: $p" >&2
+		exit 1
+	fi
+	if [ "$kind" = "f" ] && [ ! -f "$p" ]; then
+		echo "resomatcha-pipedal: expected regular file: $p" >&2
+		exit 1
+	fi
+	if [ "$(readlink -f "$p")" != "$p" ]; then
+		echo "resomatcha-pipedal: path contains symlink component: $p" >&2
+		exit 1
+	fi
+	owner=$(stat -c '%u' "$p")
+	mode=$((0$(stat -c '%a' "$p")))
+	if [ "$owner" -ne 0 ] || [ $((mode & 0022)) -ne 0 ]; then
+		echo "resomatcha-pipedal: path must be root-owned and not group/world-writable: $p" >&2
+		exit 1
+	fi
+}
+
+scan_sudoers_conflicts() {
+	file="$1"
+	[ -f "$file" ] || return 0
+	if awk '
+		/^[[:space:]]*($|#)/ { next }
+		/resomatcha-audio-ctl/ || /^[[:space:]]*(Defaults:resomatcha([[:space:]]|$)|resomatcha[[:space:]])/ { found = 1; exit }
+		END { exit !found }
+	' "$file"; then
+		echo "resomatcha-pipedal: conflicting or duplicate sudoers rule found in $file; remove duplicate permission first." >&2
+		exit 1
+	fi
+}
+
+ensure_shared_dirs() {
+	# Pin every path component with O_RDONLY|O_DIRECTORY|O_NOFOLLOW + chdir(fd)
+	# and mutate ownership/mode solely via fchown(fd)/fchmod(fd) (Debian Essential
+	# perl-base). Never follows symlinks, never uses path-based root chown/chmod
+	# under non-root /var/pipedal/audio_uploads, and never recurses into profiles.
+	perl -e '
+		use strict;
+		use warnings;
+		use Errno qw(ENOENT EEXIST);
+		use Fcntl qw(O_RDONLY O_DIRECTORY O_NOFOLLOW S_ISDIR);
+
+		my $pipedal_gid = getgrnam("pipedal_d");
+		die "resomatcha-pipedal: PiPedal group pipedal_d not found\n" unless defined $pipedal_gid;
+		my $reso_uid = getpwnam("resomatcha");
+
+		sub open_dir_nofollow {
+			my ($name, $label) = @_;
+			sysopen(my $fh, $name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+				or die "resomatcha-pipedal: refusing unsafe or missing directory $label: $!\n";
+			my @st = stat($fh) or die "resomatcha-pipedal: fstat failed on $label: $!\n";
+			die "resomatcha-pipedal: not a directory: $label\n" unless S_ISDIR($st[2]);
+			return ($fh, \@st);
+		}
+
+		# 1. Walk and verify ancestor directories from / without following symlinks.
+		my ($root_fh, $root_st) = open_dir_nofollow("/", "/");
+		die "resomatcha-pipedal: / must be root-owned and not group/world-writable\n"
+			if $root_st->[4] != 0 || ($root_st->[2] & 0022) != 0;
+		chdir($root_fh) or die "resomatcha-pipedal: chdir / failed: $!\n";
+
+		my ($var_fh, $var_st) = open_dir_nofollow("var", "/var");
+		die "resomatcha-pipedal: /var must be root-owned and not group/world-writable\n"
+			if $var_st->[4] != 0 || ($var_st->[2] & 0022) != 0;
+		chdir($var_fh) or die "resomatcha-pipedal: chdir /var failed: $!\n";
+
+		my ($pipedal_fh, $pipedal_st) = open_dir_nofollow("pipedal", "/var/pipedal");
+		die "resomatcha-pipedal: /var/pipedal must not be world-writable\n"
+			if ($pipedal_st->[2] & 0002) != 0;
+		chdir($pipedal_fh) or die "resomatcha-pipedal: chdir /var/pipedal failed: $!\n";
+
+		my ($uploads_fh, $uploads_st) = open_dir_nofollow("audio_uploads", "/var/pipedal/audio_uploads");
+		my $uploads_uid = $uploads_st->[4];
+		die "resomatcha-pipedal: /var/pipedal/audio_uploads must belong to group pipedal_d, be group-searchable, and not world-writable\n"
+			if $uploads_st->[5] != $pipedal_gid || ($uploads_st->[2] & 0010) == 0 || ($uploads_st->[2] & 0002) != 0;
+		die "resomatcha-pipedal: /var/pipedal has unexpected owner UID $pipedal_st->[4]\n"
+			if $pipedal_st->[4] != 0 && $pipedal_st->[4] != $uploads_uid;
+
+		sub allowed_owner {
+			my ($uid) = @_;
+			return $uid == 0 || $uid == $uploads_uid || (defined $reso_uid && $uid == $reso_uid);
+		}
+
+		# 2. Read-only pre-validation of existing ResoMatcha/{Source,Target} before any mutation.
+		chdir($uploads_fh) or die "resomatcha-pipedal: chdir uploads failed: $!\n";
+		if (sysopen(my $pre_rm, "ResoMatcha", O_RDONLY | O_DIRECTORY | O_NOFOLLOW)) {
+			my @st = stat($pre_rm) or die "resomatcha-pipedal: fstat failed: $!\n";
+			die "resomatcha-pipedal: unexpected owner UID $st[4] on /var/pipedal/audio_uploads/ResoMatcha\n"
+				unless allowed_owner($st[4]);
+			chdir($pre_rm) or die "resomatcha-pipedal: chdir ResoMatcha failed: $!\n";
+			for my $sub ("Source", "Target") {
+				if (sysopen(my $pre_sub, $sub, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)) {
+					my @sst = stat($pre_sub) or die "resomatcha-pipedal: fstat failed: $!\n";
+					die "resomatcha-pipedal: unexpected owner UID $sst[4] on /var/pipedal/audio_uploads/ResoMatcha/$sub\n"
+						unless allowed_owner($sst[4]);
+					close($pre_sub);
+				} elsif ($! != ENOENT) {
+					die "resomatcha-pipedal: refusing unsafe entry /var/pipedal/audio_uploads/ResoMatcha/$sub: $!\n";
+				}
+			}
+			close($pre_rm);
+		} elsif ($! != ENOENT) {
+			die "resomatcha-pipedal: refusing unsafe entry /var/pipedal/audio_uploads/ResoMatcha: $!\n";
+		}
+
+		# 3. Create (if missing) and pin each target directory FD; apply fchown/fchmod only on FD.
+		sub ensure_pinned_dir {
+			my ($parent_fh, $name, $label) = @_;
+			chdir($parent_fh) or die "resomatcha-pipedal: chdir parent failed for $label: $!\n";
+			my $fh;
+			if (!sysopen($fh, $name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)) {
+				die "resomatcha-pipedal: refusing unsafe entry $label: $!\n" unless $! == ENOENT;
+				my $old_umask = umask(0077);
+				my $mk_ok = mkdir($name, 0700);
+				my $mk_err = $!;
+				umask($old_umask);
+				if (!$mk_ok && $mk_err != EEXIST) {
+					die "resomatcha-pipedal: mkdir $label failed: $mk_err\n";
+				}
+				sysopen($fh, $name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+					or die "resomatcha-pipedal: refusing unsafe entry $label after mkdir: $!\n";
+			}
+			my @st = stat($fh) or die "resomatcha-pipedal: fstat failed on $label: $!\n";
+			die "resomatcha-pipedal: not a directory: $label\n" unless S_ISDIR($st[2]);
+			die "resomatcha-pipedal: unexpected owner UID $st[4] on $label\n" unless allowed_owner($st[4]);
+			my $target_uid = ($st[4] == 0 && $uploads_uid != 0) ? $uploads_uid : -1;
+			chown($target_uid, $pipedal_gid, $fh) == 1
+				or die "resomatcha-pipedal: fchown failed on $label: $!\n";
+			chmod(02775, $fh) == 1
+				or die "resomatcha-pipedal: fchmod failed on $label: $!\n";
+			return $fh;
+		}
+
+		my $rm_fh = ensure_pinned_dir($uploads_fh, "ResoMatcha", "/var/pipedal/audio_uploads/ResoMatcha");
+		my $src_fh = ensure_pinned_dir($rm_fh, "Source", "/var/pipedal/audio_uploads/ResoMatcha/Source");
+		my $tgt_fh = ensure_pinned_dir($rm_fh, "Target", "/var/pipedal/audio_uploads/ResoMatcha/Target");
+		close($tgt_fh);
+		close($src_fh);
+		close($rm_fh);
+		close($uploads_fh);
+		close($pipedal_fh);
+		close($var_fh);
+		close($root_fh);
+	'
+}
+
+rollback_sudoers() {
+	dest="$1"
+	stamp="$2"
+	had_prev="$3"
+	if [ "$had_prev" -eq 1 ] && [ -n "$PREV_SUDOERS" ] && [ -f "$PREV_SUDOERS" ]; then
+		chown root:root "$PREV_SUDOERS" || true
+		chmod 0440 "$PREV_SUDOERS" || true
+		if mv -f "$PREV_SUDOERS" "$dest"; then
+			PREV_SUDOERS=""
+		fi
+		if [ -n "$PREV_STAMP" ] && [ -f "$PREV_STAMP" ]; then
+			chown root:root "$PREV_STAMP" || true
+			chmod 0600 "$PREV_STAMP" || true
+			if mv -f "$PREV_STAMP" "$stamp"; then
+				PREV_STAMP=""
+			fi
+		fi
+	else
+		rm -f "$dest"
+	fi
+}
+
+install_sudoers() {
+	old_ver="$1"
+	for d in /usr /usr/libexec /usr/libexec/resomatcha /etc/sudoers.d; do
+		check_trusted_path "$d" d
+	done
+	scan_sudoers_conflicts /etc/sudoers
+	for entry in /etc/sudoers.d/*; do
+		[ -e "$entry" ] || continue
+		base=$(basename "$entry")
+		case "$base" in
+			resomatcha-studio|*.*|*~) continue ;;
+		esac
+		[ ! -L "$entry" ] && [ -f "$entry" ] || continue
+		scan_sudoers_conflicts "$entry"
+	done
+	ctl="/usr/libexec/resomatcha/resomatcha-audio-ctl"
+	check_trusted_path "$ctl" f
+	if [ ! -x "$ctl" ]; then
+		echo "resomatcha-pipedal: audio control helper is not executable: $ctl" >&2
+		exit 1
+	fi
+	tpl="/usr/share/resomatcha/pipedal.sudoers"
+	check_trusted_path "$tpl" f
+	tpl_sha=$(sha256sum "$tpl" | awk '{print $1}')
+
+	dest="/etc/sudoers.d/resomatcha-studio"
+	stamp_dir="/var/lib/resomatcha-pipedal"
+	stamp="$stamp_dir/sudoers.sha256"
+
+	# Validate and prepare stamp directory BEFORE touching /etc/sudoers.d so any
+	# failure here never leaves an untracked sudoers rule behind.
+	if [ -L "$stamp_dir" ] || { [ -e "$stamp_dir" ] && [ ! -d "$stamp_dir" ]; }; then
+		echo "resomatcha-pipedal: invalid sudoers state directory: $stamp_dir" >&2
+		exit 1
+	fi
+	if [ -L "$stamp" ] || { [ -e "$stamp" ] && [ ! -f "$stamp" ]; }; then
+		echo "resomatcha-pipedal: invalid sudoers state file: $stamp" >&2
+		exit 1
+	fi
+	rec_sha=""
+	if [ -f "$stamp" ]; then
+		check_trusted_path "$stamp_dir" d
+		check_trusted_path "$stamp" f
+		rec_sha=$(awk 'NR==1 {print $1}' "$stamp" 2>/dev/null || true)
+	fi
+
+	had_prev=0
+	if [ -e "$dest" ] || [ -L "$dest" ]; then
+		check_trusted_path "$dest" f
+		cur_sha=$(sha256sum "$dest" | awk '{print $1}')
+		if [ -n "$rec_sha" ] && [ "$cur_sha" != "$rec_sha" ]; then
+			# Preserve administrator-edited sudoers even if the package header comment remains.
+			if ! visudo -cf "$dest" >/dev/null 2>&1; then
+				echo "resomatcha-pipedal: locally modified $dest failed visudo validation; fix it before configuring." >&2
+				exit 1
+			fi
+			echo "resomatcha-pipedal: preserving locally modified $dest (package template: $tpl)." >&2
+			return 0
+		fi
+		if [ -z "$rec_sha" ]; then
+			# Allow seamless upgrade from an earlier revision without a stamp only if exact template match.
+			if [ -z "$old_ver" ] || [ "$cur_sha" != "$tpl_sha" ]; then
+				echo "resomatcha-pipedal: refusing to overwrite pre-existing unmanaged $dest" >&2
+				exit 1
+			fi
+		fi
+		had_prev=1
+	fi
+
+	# Provision stamp directory and stage the new stamp file on its own filesystem BEFORE
+	# modifying /etc/sudoers.d/resomatcha-studio.
+	install -d -m 0700 -o root -g root "$stamp_dir"
+	check_trusted_path "$stamp_dir" d
+	TMP_STAMP="$stamp_dir/.sudoers.sha256.tmp.$$"
+	rm -f "$TMP_STAMP"
+	old_umask=$(umask)
+	umask 0177
+	printf '%s\n' "$tpl_sha" > "$TMP_STAMP"
+	chown root:root "$TMP_STAMP"
+	chmod 0600 "$TMP_STAMP"
+	umask "$old_umask"
+	if [ "$(awk 'NR==1 {print $1}' "$TMP_STAMP" 2>/dev/null || true)" != "$tpl_sha" ]; then
+		echo "resomatcha-pipedal: failed to stage sudoers management stamp." >&2
+		exit 1
+	fi
+
+	# Back up existing sudoers and stamp on their own filesystems so rollback mv is same-FS atomic.
+	if [ "$had_prev" -eq 1 ]; then
+		PREV_SUDOERS="/etc/sudoers.d/.resomatcha-studio.prev.$$"
+		rm -f "$PREV_SUDOERS"
+		old_umask=$(umask)
+		umask 0377
+		cp "$dest" "$PREV_SUDOERS"
+		chown root:root "$PREV_SUDOERS"
+		chmod 0440 "$PREV_SUDOERS"
+		umask "$old_umask"
+		if [ -f "$stamp" ]; then
+			PREV_STAMP="$stamp_dir/.sudoers.sha256.prev.$$"
+			rm -f "$PREV_STAMP"
+			old_umask=$(umask)
+			umask 0177
+			cp "$stamp" "$PREV_STAMP"
+			chown root:root "$PREV_STAMP"
+			chmod 0600 "$PREV_STAMP"
+			umask "$old_umask"
+		fi
+	fi
+
+	# Stage and validate the new sudoers rule on /etc/sudoers.d filesystem.
+	TMP_SUDOERS="/etc/sudoers.d/.resomatcha-studio.tmp.$$"
+	rm -f "$TMP_SUDOERS"
+	old_umask=$(umask)
+	umask 0377
+	cp "$tpl" "$TMP_SUDOERS"
+	chown root:root "$TMP_SUDOERS"
+	chmod 0440 "$TMP_SUDOERS"
+	umask "$old_umask"
+
+	if ! visudo -cf "$TMP_SUDOERS" >/dev/null 2>&1; then
+		echo "resomatcha-pipedal: visudo validation failed for sudoers policy." >&2
+		exit 1
+	fi
+
+	# Commit sudoers, verify global visudo -c, then commit stamp; roll back sudoers on any error or signal.
+	SUDOERS_DEST="$dest"
+	SUDOERS_STAMP="$stamp"
+	SUDOERS_HAD_PREV="$had_prev"
+	SUDOERS_PENDING=1
+	mv -f "$TMP_SUDOERS" "$dest"
+	TMP_SUDOERS=""
+	if ! visudo -c >/dev/null 2>&1; then
+		SUDOERS_PENDING=0
+		rollback_sudoers "$dest" "$stamp" "$had_prev"
+		echo "resomatcha-pipedal: visudo -c failed after install; rolled back $dest." >&2
+		exit 1
+	fi
+	if ! mv -f "$TMP_STAMP" "$stamp"; then
+		SUDOERS_PENDING=0
+		rollback_sudoers "$dest" "$stamp" "$had_prev"
+		echo "resomatcha-pipedal: failed to commit sudoers management stamp; rolled back $dest." >&2
+		exit 1
+	fi
+	SUDOERS_PENDING=0
+	TMP_STAMP=""
+	cleanup_tmp
+}
+
+#RESOMATCHA_STUDIO_CONF_PARSER#
+
+notice_standalone_profiles() {
+	standalone="/var/lib/resomatcha-studio/profiles"
+	if [ -d "$standalone" ]; then
+		lib_dir=$(parse_studio_conf_var "resomatcha-pipedal" "RESOMATCHA_LIBRARY_DIR") || exit 1
+		if [ -z "$lib_dir" ]; then
+			if find "$standalone" -maxdepth 3 -type f \( -name '*.gtprofile' -o -name '*.txt' \) 2>/dev/null | grep -q .; then
+				echo "resomatcha-pipedal: existing standalone profiles remain untouched in $standalone." >&2
+				echo "Default library is now /var/pipedal/audio_uploads/ResoMatcha (unless RESOMATCHA_LIBRARY_DIR is set in /etc/resomatcha/studio.conf)." >&2
+				echo "Copy or pack/unpack profiles explicitly if you want them shared with PiPedal." >&2
+			fi
+		fi
+	fi
+}
+
+case "$1" in
+	configure)
+		# Prepare shared directories before systemd-tmpfiles and before granting sudoers,
+		# so a failed fresh install never leaves active sudoers behind.
+		ensure_shared_dirs
+		;;
+	abort-upgrade|abort-remove|abort-deconfigure)
+		;;
+	*)
+		echo "postinst called with unknown argument '$1'" >&2
+		exit 1
+		;;
+esac
+
+#DEBHELPER#
+
+case "$1" in
+	configure)
+		install_sudoers "${2:-}"
+		notice_standalone_profiles
+		if [ -d /run/systemd/system ]; then
+			systemctl daemon-reload >/dev/null 2>&1 || true
+			if systemctl is-active --quiet resomatcha-studio.service 2>/dev/null; then
+				deb-systemd-invoke try-restart resomatcha-studio.service >/dev/null || true
+			fi
+		fi
+		;;
+esac
+
+exit 0

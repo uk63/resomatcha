@@ -1,0 +1,216 @@
+name: Native Linux validation
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: git ls-files | LC_ALL=C sort | diff -u tools/source-files.txt -
+      - run: python3 tests/test_package.py
+      - run: python3 tools/package.py --output dist
+      - run: cd dist && sha256sum -c *-SHA256SUMS.txt && unzip -tq *-source.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: source
+          path: dist/
+          if-no-files-found: error
+  race:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - run: go test -race -count=1 ./... && go vet ./... && go vet -tags=interop ./tests/interop && go vet -tags=integration ./tests/integration
+  release:
+    needs: race
+    env:
+      BUILD_DIR: build
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - run: node --check studio/static/app.js && node tests/studio_ui.cjs && node tests/countdown.cjs
+      - run: sudo apt-get update && sudo apt-get install -y cmake g++ libssl-dev binutils python3-rdflib lv2-dev lilv-utils python3-scipy
+      - run: cmake -S . -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release -DRESOMATCHA_REQUIRE_LV2_SDK=ON -DRESOMATCHA_FULL_VALIDATION=ON -DRESOMATCHA_UI_TESTS=ON
+      - run: cmake --build "$BUILD_DIR" -j2
+      - name: Check standalone resomatcha CLI and completions
+        run: |
+          test -x "$BUILD_DIR/resomatcha"
+          test -x "$BUILD_DIR/resomatcha-dsp"
+          env PATH= "$BUILD_DIR/resomatcha" --version
+          env PATH= "$BUILD_DIR/resomatcha" library inspect examples/flat.gtprofile
+          go version -m "$BUILD_DIR/resomatcha" | grep 'CGO_ENABLED=0'
+          cmp <(env PATH= "$BUILD_DIR/resomatcha" completion bash) "$BUILD_DIR/completions/bash/resomatcha"
+          cmp <(env PATH= "$BUILD_DIR/resomatcha" completion zsh) "$BUILD_DIR/completions/zsh/_resomatcha"
+          cmp <(env PATH= "$BUILD_DIR/resomatcha" completion fish) "$BUILD_DIR/completions/fish/resomatcha.fish"
+      - run: go vet ./... && go vet -tags=interop ./tests/interop && go vet -tags=integration ./tests/integration
+      - run: python3 tools/qualify.py --build "$BUILD_DIR" --output qualification --jobs 2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: validation-${{ matrix.runner }}
+          path: |
+            qualification/
+            ${{ env.BUILD_DIR }}/Testing/Temporary/LastTest.log
+            ${{ env.BUILD_DIR }}/ResoMatcha.lv2/
+  debian:
+    needs: [source, race]
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Qualify and build Debian 13 packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOROOT_DIR=$(go env GOROOT)
+          mkdir -p dist-deb qualification-debian13
+          docker run --rm \
+            -v "$PWD:/src" \
+            -v "$GOROOT_DIR:/opt/go:ro" \
+            -w /src \
+            debian:13-slim bash -euo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                build-essential cmake debhelper dpkg-dev lintian \
+                libssl-dev lv2-dev pkgconf lilv-utils binutils \
+                python3 python3-rdflib python3-scipy ca-certificates
+              bash tools/configure-debian-qual.sh --build /tmp/build-qual --go /opt/go/bin/go
+              cmake --build /tmp/build-qual -j2
+              python3 tools/qualify.py --build /tmp/build-qual --output /tmp/qual --jobs 2
+              cp -a /tmp/qual/. /src/qualification-debian13/
+              rm -rf /src/dist-deb
+              GO_EXECUTABLE=/opt/go/bin/go bash tools/build-deb.sh \
+                --output /src/dist-deb --source --release \
+                --qualification-report /tmp/qual/report.json
+              bash tests/verify-deb.sh --deb-dir /src/dist-deb
+            '
+      - name: Verify Python-less installation in clean Debian 13 container
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$PWD/dist-deb:/debs:ro" \
+            -v "$PWD/tests/verify-deb.sh:/verify-deb.sh:ro" \
+            debian:13-slim bash -euo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends curl ca-certificates lilv-utils
+              ! command -v python3 >/dev/null 2>&1
+              bash /verify-deb.sh --deb-dir /debs --install-tests
+            '
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: debian-packages-${{ matrix.runner }}
+          path: dist-deb/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: debian-validation-${{ matrix.runner }}
+          path: qualification-debian13/
+  sanitizers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - run: node --check studio/static/app.js && node tests/studio_ui.cjs && node tests/countdown.cjs
+      - run: sudo apt-get update && sudo apt-get install -y cmake g++ libssl-dev binutils lv2-dev
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DRESOMATCHA_REQUIRE_LV2_SDK=ON -DRESOMATCHA_UI_TESTS=ON -DCMAKE_CXX_FLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=address,undefined' -DCMAKE_SHARED_LINKER_FLAGS='-fsanitize=address,undefined'
+      - run: cmake --build build -j2
+      - run: ctest --test-dir build --output-on-failure -j2
+
+  # Protect v* tags with a repository ruleset before publishing releases.
+  attest:
+    needs: [source, race, release, debian, sanitizers]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref_protected
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: source
+          path: inputs/source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: debian-packages-*
+          path: inputs
+      - name: Verify and assemble release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          ver="${GITHUB_REF_NAME#v}"
+          stem="resomatcha-$GITHUB_REF_NAME"
+          deb_ver="${ver}-1"
+          mkdir release
+          cp "inputs/source/$stem-source.zip" release/
+          assets=("$stem-source.zip")
+          for arch in amd64 arm64; do
+            dir=inputs/debian-packages-ubuntu-24.04
+            if [[ "$arch" == arm64 ]]; then dir+=-arm; fi
+            (cd "$dir" && sha256sum -c SHA256SUMS)
+            for pkg in resomatcha-lv2 resomatcha-tools resomatcha-studio resomatcha-pipedal; do
+              deb="${pkg}_${deb_ver}_${arch}.deb"
+              cp "$dir/$deb" release/
+              assets+=("$deb")
+            done
+            tarball="${stem}-debian13-${arch}.tar.gz"
+            cp "$dir/$tarball" release/
+            assets+=("$tarball")
+            # Confirm tarball contains byte-identical debs.
+            check_dir=$(mktemp -d)
+            tar -xzf "release/$tarball" -C "$check_dir"
+            for pkg in resomatcha-lv2 resomatcha-tools resomatcha-studio resomatcha-pipedal; do
+              deb="${pkg}_${deb_ver}_${arch}.deb"
+              cmp "release/$deb" "$check_dir/${stem}-debian13-${arch}/$deb"
+            done
+            rm -rf "$check_dir"
+          done
+          cd release
+          sha256sum "${assets[@]}" > "$stem-SHA256SUMS.txt"
+          sha256sum --check "$stem-SHA256SUMS.txt"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: 'release/*'
+          create-storage-record: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: release/
+          if-no-files-found: error

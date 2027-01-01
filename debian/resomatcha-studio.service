@@ -1,0 +1,34 @@
+[Unit]
+Description=ResoMatcha Studio Web UI (resomatcha-studio)
+Documentation=man:resomatcha-studio(1) file:///usr/share/doc/resomatcha-studio/README.Debian
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=resomatcha
+Group=resomatcha
+StateDirectory=resomatcha-studio
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/resomatcha-studio
+Environment=RESOMATCHA_STATE_FILE=/var/lib/resomatcha-studio/paused.json
+Environment=RESOMATCHA_LIBRARY_DIR=/var/lib/resomatcha-studio/profiles
+Environment=RESOMATCHA_PIPEDAL_INTEGRATION=0
+Environment=RESOMATCHA_STUDIO_HOST=0.0.0.0
+Environment=RESOMATCHA_STUDIO_PORT=8085
+Environment=RESOMATCHA_ALSA_DEVICE=hw:0,0
+Environment=RESOMATCHA_ALSA_RATE=48000
+Environment=RESOMATCHA_ALSA_FORMAT=S32_LE
+Environment=RESOMATCHA_ALSA_CHANNELS=2
+Environment=RESOMATCHA_ALSA_DI_CHANNEL=1
+Environment=RESOMATCHA_ALSA_DUPLEX_PLAYBACK=1
+EnvironmentFile=-/etc/resomatcha/studio.conf
+ExecStart=/usr/bin/resomatcha-studio
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=60
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

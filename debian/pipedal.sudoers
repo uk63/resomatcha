@@ -1,0 +1,3 @@
+# Managed by resomatcha-pipedal (removed automatically on package removal).
+Defaults:resomatcha env_reset
+resomatcha ALL=(root) NOPASSWD: NOSETENV: /usr/libexec/resomatcha/resomatcha-audio-ctl stop, /usr/libexec/resomatcha/resomatcha-audio-ctl start

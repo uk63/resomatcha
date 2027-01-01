@@ -1,0 +1,2 @@
+# Built intentionally as pure-Go CGO_ENABLED=0 standalone binary with zero C runtime dependency.
+resomatcha-tools: statically-linked-binary [usr/bin/resomatcha]

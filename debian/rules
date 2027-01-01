@@ -1,0 +1,110 @@
+#!/usr/bin/make -f
+
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all reproducible=+all
+
+include /usr/share/dpkg/architecture.mk
+
+DEB_GOARCH_amd64 := amd64
+DEB_GOARCH_arm64 := arm64
+
+export CGO_ENABLED = 0
+export GOTOOLCHAIN = local
+export GOPROXY = off
+export GOSUMDB = off
+export GOOS = linux
+export GOARCH = $(or $(DEB_GOARCH_$(DEB_HOST_ARCH)),$(DEB_HOST_ARCH))
+export GOCACHE = $(CURDIR)/debian/.gocache
+export GOPATH = $(CURDIR)/debian/.gopath
+
+GO_EXECUTABLE ?= $(shell \
+  check_go() { \
+    [ -x "$$1" ] || return 1; \
+    ver=$$(GOTOOLCHAIN=local "$$1" env GOVERSION 2>/dev/null || true); \
+    case "$$ver" in \
+      go1.27.[5-9]*|go1.27.[1-9][0-9]*|go1.2[89]*|go1.[3-9][0-9]*|go[2-9].*) return 0 ;; \
+      *) return 1 ;; \
+    esac; \
+  }; \
+  path_go=$$(command -v go 2>/dev/null || true); \
+  if [ -n "$$path_go" ] && check_go "$$path_go"; then echo "$$path_go"; \
+  elif check_go /usr/local/go/bin/go; then echo /usr/local/go/bin/go; \
+  elif [ -n "$$path_go" ]; then echo "$$path_go"; \
+  fi)
+
+%:
+	dh $@ --buildsystem=cmake
+
+# Keep CMake install/feature flags aligned with tools/configure-debian-qual.sh
+# so formal Debian qualification ELF digests match packaged binaries.
+override_dh_auto_configure:
+	@if [ -z "$(GO_EXECUTABLE)" ] || [ ! -x "$(GO_EXECUTABLE)" ]; then \
+	  echo "error: Go 1.27.5+ is required (Debian 13 apt ships Go 1.24; provision Go 1.27.5+ offline in /usr/local/go/bin/go, on PATH, or pass GO_EXECUTABLE=...)" >&2; \
+	  exit 1; \
+	fi
+	@ver="$$($(GO_EXECUTABLE) env GOVERSION)"; \
+	  echo "Using Go: $(GO_EXECUTABLE) ($$ver)"; \
+	  case "$$ver" in \
+	    go1.27.[5-9]*|go1.27.[1-9][0-9]*|go1.2[89]*|go1.[3-9][0-9]*|go[2-9].*) ;; \
+	    *) echo "error: Go 1.27.5 or later is required, found $$ver at $(GO_EXECUTABLE) (Debian 13 apt ships Go 1.24; provision Go 1.27.5+ offline and pass GO_EXECUTABLE=... or prepend it to PATH)" >&2; exit 1 ;; \
+	  esac
+	dh_auto_configure -- \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DRESOMATCHA_REQUIRE_LV2_SDK=ON \
+		-DRESOMATCHA_LV2_DIR=lib/lv2 \
+		-DCMAKE_INSTALL_LIBEXECDIR=libexec/resomatcha \
+		-DRESOMATCHA_AUDIO_CTL_EXEC_PATH=/usr/libexec/resomatcha/resomatcha-audio-ctl \
+		-DRESOMATCHA_INSTALL_PIPEDAL_HELPER=ON \
+		-DGO_EXECUTABLE="$(GO_EXECUTABLE)" \
+		-DBUILD_TESTING=$(if $(filter nocheck,$(DEB_BUILD_OPTIONS)),OFF,ON)
+
+override_dh_auto_install:
+	dh_auto_install --destdir=debian/tmp
+	install -D -m 0644 deploy/studio.conf debian/tmp/etc/resomatcha/studio.conf
+	install -D -m 0644 debian/pipedal.sudoers debian/tmp/usr/share/resomatcha/pipedal.sudoers
+	install -D -m 0644 debian/resomatcha-pipedal.10-pipedal.conf \
+		debian/tmp/usr/lib/systemd/system/resomatcha-studio.service.d/10-pipedal.conf
+
+override_dh_installsystemd:
+	dh_installsystemd -presomatcha-studio --no-enable --no-start --no-stop-on-upgrade
+
+# Embed the canonical studio.conf parser into standalone Debian maintainer scripts
+# at build time so packaged scripts have zero runtime dependency on unpacked files.
+override_dh_installdeb:
+	dh_installdeb
+	@set -eu; \
+	test -r deploy/lib/studio-conf.sh || { echo "error: missing deploy/lib/studio-conf.sh" >&2; exit 1; }; \
+	for s in debian/*/DEBIAN/preinst debian/*/DEBIAN/postinst debian/*/DEBIAN/prerm; do \
+	  [ -f "$$s" ] || continue; \
+	  if grep -Fq '#RESOMATCHA_STUDIO_CONF_PARSER#' "$$s"; then \
+	    if ! awk 'NR==FNR { snippet = snippet $$0 "\n"; next } $$0 == "#RESOMATCHA_STUDIO_CONF_PARSER#" { printf "%s", snippet; next } { print }' \
+	      deploy/lib/studio-conf.sh "$$s" > "$$s.new"; then \
+	      rm -f "$$s.new"; echo "error: awk expansion failed for $$s" >&2; exit 1; \
+	    fi; \
+	    mv "$$s.new" "$$s"; \
+	    chmod 0755 "$$s"; \
+	    if grep -Fq '#RESOMATCHA_STUDIO_CONF_PARSER#' "$$s"; then \
+	      echo "error: unexpanded studio.conf parser marker in $$s" >&2; exit 1; \
+	    fi; \
+	    if ! grep -Fq 'parse_studio_conf_var()' "$$s" || ! grep -Fq 'resolve_studio_state_file()' "$$s"; then \
+	      echo "error: studio.conf parser/resolver missing after expansion in $$s" >&2; exit 1; \
+	    fi; \
+	    test -x "$$s" || { echo "error: maintainer script not executable after expansion: $$s" >&2; exit 1; }; \
+	    sh -n "$$s"; \
+	  fi; \
+	done; \
+	for pkgdir in debian/resomatcha-lv2 debian/resomatcha-tools debian/resomatcha-studio debian/resomatcha-pipedal; do \
+	  [ -d "$$pkgdir" ] || continue; \
+	  if find "$$pkgdir" -path '*/DEBIAN' -prune -o \( -name 'studio-conf.sh' -o -name 'studio-service.sh' -o -name 'uninstall.sh' -o -path '*/deploy/lib*' \) -print | grep -q .; then \
+	    echo "error: build/source-only deploy script leaked into $$pkgdir" >&2; exit 1; \
+	  fi; \
+	done
+
+override_dh_dwz:
+	dh_dwz -X/bin/resomatcha
+
+override_dh_missing:
+	dh_missing --fail-missing
+
+override_dh_clean:
+	rm -rf debian/.gocache debian/.gopath
+	dh_clean

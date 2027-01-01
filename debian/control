@@ -1,0 +1,91 @@
+Source: resomatcha
+Section: sound
+Priority: optional
+Maintainer: ResoMatcha Contributors <resomatcha@users.noreply.github.com>
+# Go 1.27.5+ is also required at build time (via PATH, /usr/local/go/bin/go, or GO_EXECUTABLE).
+# Debian 13 (Trixie) apt ships golang-go 2:1.24~2 (Go 1.24), so Go 1.27.5+ cannot be satisfied
+# via archive Build-Depends and is provisioned offline in the build environment.
+Build-Depends:
+ cmake (>= 3.21),
+ debhelper-compat (= 13),
+ libssl-dev,
+ lv2-dev,
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+Homepage: https://github.com/uk63/resomatcha
+
+Package: resomatcha-lv2
+Architecture: any
+Depends:
+ ${misc:Depends},
+ ${shlibs:Depends},
+Provides:
+ lv2-plugin,
+Suggests:
+ resomatcha-studio,
+ resomatcha-tools,
+Description: Mono LV2 tone-matching plugin for guitar and bass
+ ResoMatcha is a mono LV2 audio plugin that matches the tonal response of a
+ dry guitar or bass signal to a target instrument profile.
+ .
+ This package contains only the standalone LV2 plugin bundle installed under
+ /usr/lib/lv2/ResoMatcha.lv2 and requires no Studio, CLI, Go, Python,
+ PiPedal, or systemd runtime dependencies.
+
+Package: resomatcha-tools
+Architecture: any
+Depends:
+ ${misc:Depends},
+ ${shlibs:Depends},
+Suggests:
+ resomatcha-lv2,
+ resomatcha-studio,
+Description: Command-line tone-matching and profile tools for ResoMatcha
+ ResoMatcha provides the unified resomatcha command-line interface (backed by
+ the internal resomatcha-dsp engine) for generating impulse responses,
+ capturing instrument profiles from WAV recordings, inspecting positional
+ capture quality, managing profile libraries and backups, and emitting
+ Bash, Zsh, and Fish tab completions.
+ .
+ This package operates standalone without LV2, Studio, PiPedal, or Python.
+
+Package: resomatcha-studio
+Architecture: any
+Depends:
+ adduser,
+ resomatcha-tools (= ${binary:Version}),
+ ${misc:Depends},
+Suggests:
+ resomatcha-lv2,
+ resomatcha-pipedal,
+Description: Web UI and systemd service for ResoMatcha Studio
+ ResoMatcha Studio provides a browser-based interface for capturing,
+ importing, inspecting, and managing instrument profiles and exporting
+ impulse responses.
+ .
+ Installing this package provisions the dedicated non-login resomatcha system
+ account and installs resomatcha-studio.service disabled by default. Enable
+ the service explicitly with systemctl when desired, or run resomatcha-studio
+ manually as a regular user. PiPedal, sudo, and alsa-utils are not required
+ unless the optional resomatcha-pipedal integration package is installed.
+
+Package: resomatcha-pipedal
+Architecture: any
+Depends:
+ alsa-utils,
+ resomatcha-studio (= ${binary:Version}),
+ sudo,
+ ${misc:Depends},
+Suggests:
+ pipedal,
+ resomatcha-lv2,
+Description: Optional PiPedal shared library and direct recording integration
+ Integrates ResoMatcha Studio with an existing PiPedal installation (either
+ packaged or manually installed, providing the pipedal_d group and
+ /var/pipedal/audio_uploads).
+ .
+ Installs a systemd drop-in granting SupplementaryGroups=pipedal_d audio and
+ UMask=0002 to resomatcha-studio.service, configures the shared profile
+ directory via systemd-tmpfiles, provides the fixed-argument audio control
+ helper, and manages a least-privilege visudo-verified sudoers policy that
+ is automatically removed when this package is removed.

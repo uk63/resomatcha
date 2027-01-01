@@ -1,0 +1,44 @@
+ResoMatcha PiPedal Integration for Debian
+=========================================
+
+`resomatcha-pipedal` integrates `resomatcha-studio` with an existing PiPedal
+installation (packaged `pipedal` or manually installed) that provides the
+`pipedal_d` group and `/var/pipedal/audio_uploads`.
+
+What this package configures:
+
+1. Systemd drop-in (`/usr/lib/systemd/system/resomatcha-studio.service.d/10-pipedal.conf`):
+   - Orders after `pipedald.service`
+   - Grants `SupplementaryGroups=pipedal_d audio` to the service process only
+     (the `resomatcha` account itself is not permanently added to those groups)
+   - Sets `UMask=0002`, `RESOMATCHA_PIPEDAL_INTEGRATION=1`, and default
+     `RESOMATCHA_LIBRARY_DIR=/var/pipedal/audio_uploads/ResoMatcha`
+   - Re-reads `/etc/resomatcha/studio.conf` afterward so any explicit
+     `RESOMATCHA_LIBRARY_DIR` set by the administrator always takes precedence.
+
+2. Shared library directory (`/usr/lib/tmpfiles.d/resomatcha-pipedal.conf`):
+   - Non-recursively ensures `/var/pipedal/audio_uploads/ResoMatcha`, `Source`,
+     and `Target` have mode `2775` (setgid) and group `pipedal_d`.
+   - New profiles written under the shared directory use mode `0660`.
+
+3. Least-privilege audio host control:
+   - Installs `/usr/libexec/resomatcha/resomatcha-audio-ctl` (fixed `stop`/`start`
+     only for `pipedald`).
+   - Manages `/etc/sudoers.d/resomatcha-studio` (`root:root`, `0440`, `NOSETENV`,
+     validated via `visudo`). Because it is not a conffile, removing
+     `resomatcha-pipedal` revokes an unmodified package-installed sudoers rule
+     immediately. Local administrator edits (tracked by SHA-256) are preserved
+     across upgrades and never silently deleted on removal.
+   - If `pipedald.service` enters a `failed` or indeterminate state, Studio
+     reports `PiPedal: Unknown` and refuses direct ALSA capture without
+     automatically resetting the failed unit. Inspect `systemctl status pipedald`
+     and `journalctl -u pipedald`, resolve the cause, and reset/start the unit
+     manually if needed.
+
+Switching between standalone and PiPedal libraries:
+
+Installing or removing `resomatcha-pipedal` never moves, overwrites, or deletes
+existing profiles in `/var/lib/resomatcha-studio/profiles` or
+`/var/pipedal/audio_uploads/ResoMatcha`. To migrate profiles explicitly, use
+`resomatcha library pack` / `unpack` or copy files manually, or pin
+`RESOMATCHA_LIBRARY_DIR` in `/etc/resomatcha/studio.conf`.

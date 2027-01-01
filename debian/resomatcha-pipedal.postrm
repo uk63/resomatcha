@@ -1,0 +1,60 @@
+#!/bin/sh
+set -e
+
+remove_managed_sudoers() {
+	dest="/etc/sudoers.d/resomatcha-studio"
+	stamp="/var/lib/resomatcha-pipedal/sudoers.sha256"
+	if [ -f "$dest" ] && [ ! -L "$dest" ] && [ -f "$stamp" ] && [ ! -L "$stamp" ]; then
+		cur_sha=$(sha256sum "$dest" | awk '{print $1}')
+		rec_sha=$(awk 'NR==1 {print $1}' "$stamp" 2>/dev/null || true)
+		if [ -n "$rec_sha" ] && [ "$cur_sha" = "$rec_sha" ]; then
+			rm -f "$dest" "$stamp"
+			if command -v visudo >/dev/null 2>&1; then
+				visudo -c >/dev/null 2>&1 || true
+			fi
+		else
+			echo "resomatcha-pipedal: preserving locally modified $dest; review or remove it manually if direct recording should be revoked." >&2
+		fi
+	fi
+}
+
+cleanup_state_dir() {
+	rm -f /var/lib/resomatcha-pipedal/sudoers.sha256
+	rmdir /var/lib/resomatcha-pipedal 2>/dev/null || true
+}
+
+reload_studio_if_active() {
+	if [ -d /run/systemd/system ]; then
+		systemctl daemon-reload >/dev/null 2>&1 || true
+		if command -v resomatcha-studio >/dev/null 2>&1 && systemctl is-active --quiet resomatcha-studio.service 2>/dev/null; then
+			deb-systemd-invoke try-restart resomatcha-studio.service >/dev/null || true
+		fi
+	fi
+}
+
+case "$1" in
+	remove)
+		remove_managed_sudoers
+		reload_studio_if_active
+		if [ -d /var/pipedal/audio_uploads/ResoMatcha ]; then
+			echo "resomatcha-pipedal: PiPedal integration removed. Existing profiles in /var/pipedal/audio_uploads/ResoMatcha were preserved." >&2
+		fi
+		;;
+	purge)
+		remove_managed_sudoers
+		cleanup_state_dir
+		reload_studio_if_active
+		;;
+	abort-install)
+		remove_managed_sudoers
+		;;
+	upgrade|failed-upgrade|abort-upgrade|disappear)
+		;;
+	*)
+		echo "postrm called with unknown argument '$1'" >&2
+		exit 1
+		;;
+esac
+
+#DEBHELPER#
+exit 0

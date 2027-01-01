@@ -1,0 +1,44 @@
+ResoMatcha Studio for Debian
+============================
+
+Installing resomatcha-studio provisions the dedicated non-login system account
+`resomatcha` and installs `resomatcha-studio.service` disabled by default.
+The package does not automatically start or enable the service, expose the
+Web UI, or require PiPedal, sudo, or alsa-utils.
+
+Manual use (no systemd service required):
+
+  resomatcha-studio --host 127.0.0.1 --library-dir "$HOME/ResoMatcha"
+
+Standalone systemd service (uses /var/lib/resomatcha-studio/profiles):
+
+  sudo systemctl enable --now resomatcha-studio
+  systemctl status resomatcha-studio
+  journalctl -u resomatcha-studio
+
+Disable or restart the service:
+
+  sudo systemctl restart resomatcha-studio
+  sudo systemctl disable --now resomatcha-studio
+
+Configuration:
+
+Edit /etc/resomatcha/studio.conf and restart resomatcha-studio.service when
+not recording. Studio has no authentication; use it on a trusted LAN and do
+not expose TCP 8085 directly to the internet. Set RESOMATCHA_STUDIO_HOST=127.0.0.1
+for local-only access.
+
+Optional PiPedal integration and direct ALSA recording:
+
+Standalone Studio runs with RESOMATCHA_PIPEDAL_INTEGRATION=0, hides
+PiPedal-specific status controls, and operates independently of PiPedal
+without invoking systemctl or the PiPedal audio helper. Install the optional
+`resomatcha-pipedal` package on hosts running PiPedal to enable PiPedal host
+integration (RESOMATCHA_PIPEDAL_INTEGRATION=1), shared library permissions
+(/var/pipedal/audio_uploads/ResoMatcha), systemd SupplementaryGroups
+(pipedal_d audio), and least-privilege direct recording permissions.
+
+Removal and data preservation:
+
+Removing or purging resomatcha-studio preserves the `resomatcha` system
+account, /var/lib/resomatcha-studio, and all user profile libraries.

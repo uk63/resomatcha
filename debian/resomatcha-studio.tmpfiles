@@ -1,0 +1,2 @@
+d /var/lib/resomatcha-studio 0700 resomatcha resomatcha -
+d /var/lib/resomatcha-studio/profiles 0750 resomatcha resomatcha -
